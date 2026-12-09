@@ -1,10 +1,10 @@
 [package]
-name = "sigmaos_dosfstools"
+name = "sigmaos-dosfstools"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 authors = ["SigmaOS Contributors"]
-description = "SigmaOS component: SigmaOS-dosfstools"
+description = "dosfstools(1)-compatible mkfs.fat filesystem creator"
 repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-dosfstools"
 license = "GPL-3.0-or-later"
 keywords = ["sigmaos", "os", "systems"]
@@ -12,9 +12,10 @@ categories = ["os"]
 publish = false
 
 [lib]
-name = "sigmaos_dosfstools_lib"
+name = "sigmaos_dosfstools"
 path = "src/lib.rs"
 crate-type = ["rlib"]
+
 
 [dependencies]
 thiserror = "1.0"
@@ -30,3 +31,7 @@ default = []
 opt-level = 3
 lto = true
 codegen-units = 1
+
+[[bin]]
+name = "mkfs-fat"
+path = "src/main.rs"

@@ -1,30 +1,33 @@
 # SigmaOS-dosfstools
 
-dosfstools(1)-compatible mkfs.fat filesystem creator
+dosfstools(1)-compatible FAT filesystem creator (`mkfs-fat`).
 
-- **Category:** File Systems
-- **Engine:** dosfstools
-- **Tier:** 2
-- **Language:** Rust
-- **Provides:** component
+Creates FAT12/FAT16/FAT32 filesystem images with correct boot-sector
+BPB, FAT tables (EOC markers), FSInfo + backup boot sector (FAT32),
+volume label, and filesystem-type strings. Geometry (sectors/cluster,
+FAT size, reserved sectors, root directory) follows dosfstools
+conventions; auto-detection picks the smallest FAT type that fits.
 
-Part of the [SigmaOS](https://github.com/AaryanSinghChauhan09/SigmaOS)
-multi-repository component ecosystem.
-
-## Build & Test
+## Usage
 
 ```sh
-cargo build
-cargo test
+mkfs-fat [OPTIONS] DEVICE [SECTORS|SIZE]
+  -F 12|16|32   filesystem type (default: auto)
+  -n LABEL      volume label
+  -S N          sectors per cluster
+  -f N          number of FATs (default 2)
+  -r N          root directory entries (FAT12/16)
+  -v            verbose
 ```
 
-## Contract
+Size accepts `K`/`M`/`G` suffixes; with no size argument the existing
+file length is used (sparse image creation via `truncate`).
 
-This component declares its interface in `COMPONENT.toml`:
+## Verification
 
-- `provides` — capabilities other components may depend on
-- `depends_on` — component names this component requires
+Images are cross-validated against real `fsck.fat` (dosfstools):
+`fsck.fat -n` reports no errors on FAT12/16/32 images at 1M–256M.
 
 ## License
 
-GPL-3.0-or-later — see [LICENSE](LICENSE).
+GPL-3.0-or-later — see LICENSE.

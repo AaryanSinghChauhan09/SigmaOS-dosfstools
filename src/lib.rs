@@ -1,470 +1,443 @@
-//! SigmaOS-dosfstools — dosfstools(1)-compatible mkfs.fat filesystem creator
+//! SigmaOS-dosfstools — mkfs.fat(8)-compatible FAT filesystem creator.
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! Creates FAT12/FAT16/FAT32 filesystem images: boot sector BPB,
+//! FSInfo + backup boot (FAT32), FAT tables with EOC markers, root
+//! directory area. Geometry follows dosfstools conventions.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+
 /// Errors raised by this component.
 #[derive(Debug, thiserror::Error)]
 pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+    /// I/O failure.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    /// Bad parameters.
+    #[error("{0}")]
+    Usage(String),
 }
 
-/// Result alias for component operations.
+/// Result alias.
 pub type ComponentResult<T> = Result<T, ComponentError>;
 
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+/// FAT filesystem type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FatType {
+    /// FAT12 (< 4085 clusters).
+    Fat12,
+    /// FAT16 (4085..=65525 clusters).
+    Fat16,
+    /// FAT32 (> 65525 clusters).
+    Fat32,
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+/// mkfs options.
+#[derive(Debug, Clone)]
+pub struct MkfsOptions {
+    /// Filesystem type (None = auto).
+    pub fat_type: Option<FatType>,
+    /// Volume label (max 11 chars).
+    pub label: String,
+    /// Sectors per cluster (0 = auto).
+    pub sectors_per_cluster: u8,
+    /// Number of FATs (default 2).
+    pub nfats: u8,
+    /// Root directory entries for FAT12/16 (default 512).
+    pub root_entries: u16,
+    /// OEM name string (8 bytes).
+    pub oem: String,
+    /// Media descriptor byte.
+    pub media: u8,
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
-    }
-
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
+impl Default for MkfsOptions {
+    fn default() -> Self {
+        Self {
+            fat_type: None,
+            label: String::new(),
+            sectors_per_cluster: 0,
+            nfats: 2,
+            root_entries: 512,
+            oem: "MSDOS5.0".into(),
+            media: 0xf8,
         }
-        Ok(())
-    }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
-    }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
     }
 }
 
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
+/// Computed geometry.
+#[derive(Debug, Clone)]
+pub struct Geometry {
+    /// FAT type used.
+    pub fat_type: FatType,
+    /// Total sectors in image.
+    pub total_sectors: u64,
+    /// Bytes per sector (512).
+    pub bytes_per_sector: u32,
+    /// Sectors per cluster.
+    pub sec_per_clus: u8,
+    /// Reserved sector count.
+    pub reserved: u16,
+    /// Number of FATs.
+    pub nfats: u8,
+    /// Root directory entries (FAT12/16).
+    pub root_entries: u16,
+    /// Root directory sectors.
+    pub root_dir_sectors: u32,
+    /// Sectors per FAT.
+    pub fat_secs: u32,
+    /// Total data clusters.
+    pub clusters: u32,
+    /// First data sector.
+    pub data_start: u64,
 }
 
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
+const SECTOR: u32 = 512;
 
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
+/// Choose FAT type from cluster count (dosfstools boundaries).
+pub fn fat_type_for_clusters(clusters: u32) -> FatType {
+    if clusters < 4085 {
+        FatType::Fat12
+    } else if clusters <= 65525 {
+        FatType::Fat16
+    } else {
+        FatType::Fat32
+    }
+}
+
+fn entry_bits(t: FatType) -> u32 {
+    match t {
+        FatType::Fat12 => 12,
+        FatType::Fat16 => 16,
+        FatType::Fat32 => 32,
+    }
+}
+
+fn max_clusters(t: FatType) -> u32 {
+    match t {
+        FatType::Fat12 => 4084,
+        FatType::Fat16 => 65525,
+        FatType::Fat32 => 0x0fff_fff4,
+    }
+}
+
+/// Compute geometry for `total_sectors`.
+pub fn compute_geometry(total_sectors: u64, opts: &MkfsOptions) -> ComponentResult<Geometry> {
+    if total_sectors < 16 {
+        return Err(ComponentError::Usage("image too small".into()));
+    }
+    // Auto-detect: estimate with FAT32 assumptions, then recompute if the
+    // resulting cluster count calls for a smaller FAT type.
+    if opts.fat_type.is_none() {
+        let g32 = compute_geometry_as(total_sectors, opts, FatType::Fat32)?;
+        let real = fat_type_for_clusters(g32.clusters);
+        if real != FatType::Fat32 {
+            return compute_geometry_as(total_sectors, opts, real);
         }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
+        return Ok(g32);
     }
+    compute_geometry_as(total_sectors, opts, opts.fat_type.unwrap())
+}
 
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
+fn compute_geometry_as(total_sectors: u64, opts: &MkfsOptions, fat_type: FatType) -> ComponentResult<Geometry> {
+    let reserved: u16 = match fat_type {
+        FatType::Fat32 => 32,
+        _ => 1,
+    };
+    let root_entries = if fat_type == FatType::Fat32 { 0 } else { opts.root_entries.max(16) };
+    let root_dir_sectors = (root_entries as u64 * 32 + SECTOR as u64 - 1) / SECTOR as u64;
+    let nfats = opts.nfats.max(1);
 
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
+    // sectors per cluster: user override or auto (smallest pow2 keeping
+    // cluster count in range and cluster size <= 32KiB where possible).
+    let spc = if opts.sectors_per_cluster > 0 {
+        opts.sectors_per_cluster
+    } else {
+        let mut s = 1u8;
+        // grow until clusters fit fat_type max or cluster size reasonable
+        loop {
+            let avail = total_sectors.saturating_sub(reserved as u64 + root_dir_sectors + nfats as u64 * 1);
+            let clusters = avail / s as u64;
+            if clusters <= max_clusters(fat_type) as u64 || s >= 128 {
+                break s;
             }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
+            // prefer cluster size >= 4KiB for FAT32, smaller for FAT12/16
+            let min_spc = match fat_type {
+                FatType::Fat32 => 8,
+                FatType::Fat16 => 4,
+                FatType::Fat12 => 1,
+            };
+            if clusters > 0 && s >= min_spc {
+                // check if we can stop: clusters still fit
+                if clusters <= max_clusters(fat_type) as u64 {
+                    break s;
                 }
             }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
+            s *= 2;
+            if s > 128 { break 128; }
         }
+    };
 
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
+    // Iterate FAT size to fixpoint; detect 2-cycles by keeping the
+    // larger of the last two candidates (a bigger FAT is always safe).
+    let mut fat_secs: u32 = 1;
+    let mut prev_fat: u32 = 0;
+    for _ in 0..64 {
+        let data_secs = total_sectors
+            .saturating_sub(reserved as u64)
+            .saturating_sub(nfats as u64 * fat_secs as u64)
+            .saturating_sub(root_dir_sectors);
+        let cl = (data_secs / spc as u64) as u32;
+        let entries_needed = cl.saturating_add(2);
+        let new_fat = ((entries_needed as u64 * entry_bits(fat_type) as u64 + SECTOR as u64 * 8 - 1)
+            / (SECTOR as u64 * 8)) as u32;
+        if new_fat == fat_secs || new_fat == 0 {
+            fat_secs = new_fat.max(1);
+            break;
         }
-        Ok(order)
+        if new_fat == prev_fat {
+            fat_secs = fat_secs.max(new_fat);
+            break;
+        }
+        prev_fat = fat_secs;
+        fat_secs = new_fat;
     }
 
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
-            }
-        }
-        Ok(())
-    }
+    // Recompute clusters with final fat_secs.
+    let data_secs = total_sectors
+        .saturating_sub(reserved as u64)
+        .saturating_sub(nfats as u64 * fat_secs as u64)
+        .saturating_sub(root_dir_sectors);
+    let clusters = (data_secs / spc as u64) as u32;
 
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
+    if clusters > max_clusters(fat_type) {
+        return Err(ComponentError::Usage(format!(
+            "too many clusters ({clusters}) for {:?}; use -F 32 or larger -S",
+            fat_type
+        )));
+    }
+    let chosen = fat_type;
+
+    let data_start = reserved as u64 + nfats as u64 * fat_secs as u64 + root_dir_sectors as u64;
+    Ok(Geometry {
+        fat_type: chosen,
+        total_sectors,
+        bytes_per_sector: SECTOR,
+        sec_per_clus: spc,
+        reserved,
+        nfats,
+        root_entries,
+        root_dir_sectors: root_dir_sectors as u32,
+        fat_secs,
+        clusters,
+        data_start,
+    })
+}
+
+fn put16(b: &mut [u8], off: usize, v: u16) {
+    b[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn put32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn label_bytes(label: &str) -> [u8; 11] {
+    let mut b = [b' '; 11];
+    for (i, c) in label.chars().take(11).enumerate() {
+        b[i] = c.to_ascii_uppercase() as u8;
+    }
+    b
+}
+
+/// Build the boot sector (512 bytes) for `g`.
+pub fn boot_sector(g: &Geometry, opts: &MkfsOptions) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    b[0] = 0xeb;
+    b[1] = 0x3c;
+    b[2] = 0x90;
+    let oem = opts.oem.as_bytes();
+    b[3..3 + oem.len().min(8)].copy_from_slice(&oem[..oem.len().min(8)]);
+    put16(&mut b, 11, g.bytes_per_sector as u16);
+    b[13] = g.sec_per_clus;
+    put16(&mut b, 14, g.reserved);
+    b[16] = g.nfats;
+    put16(&mut b, 17, g.root_entries);
+    if g.total_sectors < 65536 {
+        put16(&mut b, 19, g.total_sectors as u16);
+    }
+    b[21] = opts.media;
+    put16(&mut b, 22, 32); // sectors per track (typical floppy-ish)
+    put16(&mut b, 24, 64); // heads
+    put32(&mut b, 28, 0); // hidden sectors
+    if g.total_sectors >= 65536 {
+        put32(&mut b, 32, g.total_sectors as u32);
+    }
+    match g.fat_type {
+        FatType::Fat12 | FatType::Fat16 => {
+            put16(&mut b, 22, g.fat_secs as u16); // sectors per FAT
+        }
+        FatType::Fat32 => {
+            put16(&mut b, 22, 0);
+            put32(&mut b, 36, g.fat_secs);
+            put16(&mut b, 40, 0); // extended flags
+            put16(&mut b, 42, 0); // fs version
+            put32(&mut b, 44, 2); // root cluster
+            put16(&mut b, 48, 1); // fsinfo sector
+            put16(&mut b, 50, 6); // backup boot sector
+            for off in 52..64 {
+                b[off] = 0;
             }
         }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
+    }
+    // Extended BPB + volume label.
+    let (drv, sig_off, label_off, fstype_off) = match g.fat_type {
+        FatType::Fat32 => (64usize, 66usize, 71usize, 82usize),
+        _ => (36usize, 38usize, 43usize, 54usize),
+    };
+    b[drv] = 0x80;
+    b[sig_off] = 0x29;
+    let vol_id: u32 = 0x1234_5678;
+    put32(&mut b, sig_off + 1, vol_id);
+    let lbl = label_bytes(&opts.label);
+    b[label_off..label_off + 11].copy_from_slice(&lbl);
+    let fst = match g.fat_type {
+        FatType::Fat12 => b"FAT12   ",
+        FatType::Fat16 => b"FAT16   ",
+        FatType::Fat32 => b"FAT32   ",
+    };
+    b[fstype_off..fstype_off + 8].copy_from_slice(fst);
+    b[510] = 0x55;
+    b[511] = 0xaa;
+    b
+}
+
+/// Write FAT table sectors with EOC markers.
+fn write_fat<W: Write>(w: &mut W, g: &Geometry, media: u8) -> io::Result<()> {
+    let fat_bytes = g.fat_secs as usize * SECTOR as usize;
+    let mut fat = vec![0u8; fat_bytes];
+    // Entry 0: media descriptor | reserved bits.
+    // Entry 1: EOC.
+    let eoc: u32 = match g.fat_type {
+        FatType::Fat12 => 0x0fff,
+        FatType::Fat16 => 0xffff,
+        FatType::Fat32 => 0xffff_ffff,
+    };
+    match g.fat_type {
+        FatType::Fat12 => {
+            let e0 = 0x0ff8 | (media as u32 & 0x0f);
+            put_fat12(&mut fat, 0, e0);
+            put_fat12(&mut fat, 1, eoc);
         }
+        FatType::Fat16 => {
+            put16(&mut fat, 0, 0xfff8 | (media as u16 & 0x0f));
+            put16(&mut fat, 2, eoc as u16);
+        }
+        FatType::Fat32 => {
+            put32(&mut fat, 0, 0x0fff_fff8 | (media as u32 & 0x0f));
+            put32(&mut fat, 4, 0xffff_ffff);
+            put32(&mut fat, 8, 0x0fff_ffff); // root cluster EOC
+        }
+    }
+    w.write_all(&fat)?;
+    Ok(())
+}
+
+fn put_fat12(fat: &mut [u8], idx: u32, val: u32) {
+    let bit = idx * 12;
+    let byte = (bit / 8) as usize;
+    let off = (bit % 8) as u32;
+    let v = ((fat[byte] as u32) | ((fat.get(byte + 1).copied().unwrap_or(0) as u32) << 8)) & !(0xfff << off) | (val << off);
+    fat[byte] = (v & 0xff) as u8;
+    if byte + 1 < fat.len() {
+        fat[byte + 1] = ((v >> 8) & 0xff) as u8;
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Build FSInfo sector (FAT32 only).
+fn fsinfo_sector() -> [u8; 512] {
+    let mut b = [0u8; 512];
+    put32(&mut b, 0, 0x4161_5252); // lead sig
+    put32(&mut b, 484, 0x6141_7272); // struct sig
+    put32(&mut b, 488, g_free_count_placeholder());
+    put32(&mut b, 492, 3); // next free (root=2 used)
+    put32(&mut b, 508, 0xaa55_0000); // trail sig
+    b
+}
 
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
+fn g_free_count_placeholder() -> u32 {
+    0xffff_ffff // unknown → 0xFFFFFFFF means "compute"
+}
 
-        // Act
-        c.init().unwrap();
+/// Create a FAT filesystem image at `path` with `total_sectors` sectors.
+pub fn create(path: &Path, total_sectors: u64, opts: &MkfsOptions) -> ComponentResult<Geometry> {
+    let g = compute_geometry(total_sectors, opts)?;
+    let total_bytes = total_sectors * SECTOR as u64;
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    file.set_len(total_bytes)?;
+    let mut w = io::BufWriter::new(file);
 
-        // Assert
-        assert!(c.is_ready());
-    }
+    // Boot sector at 0.
+    let bs = boot_sector(&g, opts);
+    w.write_all(&bs)?;
 
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
-
-        // Act
-        let res = c.run();
-
-        // Assert
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
-
-        // Act
-        c.shutdown().unwrap();
-
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
-    }
-
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
-    }
-
-    // ── ComponentRegistry ────────────────────────────────────────────────────
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
-    }
-
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: false,
-            }
-        }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: true,
-            }
+    // Reserved sectors 1..reserved: FSInfo at sector 1 for FAT32, backup
+    // boot at sector 6.
+    let zero = [0u8; 512];
+    for s in 1..g.reserved as u64 {
+        if g.fat_type == FatType::Fat32 && s == 1 {
+            w.write_all(&fsinfo_sector())?;
+        } else if g.fat_type == FatType::Fat32 && s == 6 {
+            w.write_all(&bs)?;
+        } else {
+            w.write_all(&zero)?;
         }
     }
 
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
-        }
+    // FAT tables.
+    for _ in 0..g.nfats {
+        write_fat(&mut w, &g, opts.media)?;
     }
 
-    #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::new("consumer", &log),
-        )
-        .unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
+    // Root directory area (FAT12/16) — zeroed.
+    for _ in 0..g.root_dir_sectors {
+        w.write_all(&zero)?;
     }
 
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log))
-            .unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log))
-            .unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
+    // Data area — leave sparse (file already sized); write zeros is slow
+    // for huge images, so seek to end.
+    w.flush()?;
+    Ok(g)
+}
 
-        // Act
-        reg.shutdown_all().unwrap();
-
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
+/// Parse size suffixes like "32M", "1G", "512K", or raw sector count.
+pub fn parse_size(s: &str) -> ComponentResult<u64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(ComponentError::Usage("empty size".into()));
     }
+    let (num, mult) = if let Some(stripped) = s.strip_suffix('K').or_else(|| s.strip_suffix('k')) {
+        (stripped, 1024u64)
+    } else if let Some(stripped) = s.strip_suffix('M').or_else(|| s.strip_suffix('m')) {
+        (stripped, 1024 * 1024)
+    } else if let Some(stripped) = s.strip_suffix('G').or_else(|| s.strip_suffix('g')) {
+        (stripped, 1024 * 1024 * 1024)
+    } else {
+        (s, 1u64)
+    };
+    let n: u64 = num.parse().map_err(|_| ComponentError::Usage(format!("bad size: {s}")))?;
+    Ok(n * mult / SECTOR as u64)
+}
 
-    #[test]
-    fn registry_rejects_missing_dependency() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
-    }
-
-    #[test]
-    fn registry_rejects_dependency_cycle() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log))
-            .unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_names() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::failing("consumer", &log),
-        )
-        .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
-    }
+/// Get file size in sectors (for existing image files).
+pub fn file_sectors(path: &Path) -> ComponentResult<u64> {
+    let md = fs::metadata(path)?;
+    Ok((md.len() + SECTOR as u64 - 1) / SECTOR as u64)
 }

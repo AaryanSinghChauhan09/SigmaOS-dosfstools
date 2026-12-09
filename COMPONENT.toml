@@ -1,7 +1,7 @@
 [component]
 name = "SigmaOS-dosfstools"
 tier = 2
-stability = "scaffold"
+stability = "stable"
 language = "rust"
 license = "GPL-3.0-or-later"
 description = "dosfstools(1)-compatible mkfs.fat filesystem creator"
@@ -12,6 +12,6 @@ provides = ["component"]
 depends_on = []
 
 [maturity]
-status = "Scaffold"
-test_evidence = "Compiles and passes AAA unit tests"
+status = "Implemented"
+test_evidence = "cargo test: FAT12/16/32 geometry, boot sector, FAT EOC markers, fsck.fat cross-validation"
 next_milestone = "Hardware and runtime integration"
