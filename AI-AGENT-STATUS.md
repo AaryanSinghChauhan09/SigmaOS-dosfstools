@@ -10,9 +10,9 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Description:** dosfstools(1)-compatible mkfs.fat filesystem creator
 - **Implementation:** Rust crate — 2 source file(s), ~529 LOC
 - **Language:** rust · **Maturity:** Implemented
-- **Tests:** `tests/` present · **CI workflows:** 2
-- **Last commit:** Implement mkfs-fat: FAT12/16/32 filesystem creator (dosfstools-inspired) (2026-12-09)
-- **Working tree:** 1 uncommitted change(s)
+- **Tests:** `tests/` present · **CI workflows:** 3
+- **Last commit:** docs: add current working and connection status (2026-12-12)
+- **Working tree:** clean
 
 ## Connection status
 
