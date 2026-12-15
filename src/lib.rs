@@ -143,12 +143,20 @@ pub fn compute_geometry(total_sectors: u64, opts: &MkfsOptions) -> ComponentResu
     compute_geometry_as(total_sectors, opts, opts.fat_type.unwrap())
 }
 
-fn compute_geometry_as(total_sectors: u64, opts: &MkfsOptions, fat_type: FatType) -> ComponentResult<Geometry> {
+fn compute_geometry_as(
+    total_sectors: u64,
+    opts: &MkfsOptions,
+    fat_type: FatType,
+) -> ComponentResult<Geometry> {
     let reserved: u16 = match fat_type {
         FatType::Fat32 => 32,
         _ => 1,
     };
-    let root_entries = if fat_type == FatType::Fat32 { 0 } else { opts.root_entries.max(16) };
+    let root_entries = if fat_type == FatType::Fat32 {
+        0
+    } else {
+        opts.root_entries.max(16)
+    };
     let root_dir_sectors = (root_entries as u64 * 32 + SECTOR as u64 - 1) / SECTOR as u64;
     let nfats = opts.nfats.max(1);
 
@@ -160,7 +168,8 @@ fn compute_geometry_as(total_sectors: u64, opts: &MkfsOptions, fat_type: FatType
         let mut s = 1u8;
         // grow until clusters fit fat_type max or cluster size reasonable
         loop {
-            let avail = total_sectors.saturating_sub(reserved as u64 + root_dir_sectors + nfats as u64 * 1);
+            let avail =
+                total_sectors.saturating_sub(reserved as u64 + root_dir_sectors + nfats as u64 * 1);
             let clusters = avail / s as u64;
             if clusters <= max_clusters(fat_type) as u64 || s >= 128 {
                 break s;
@@ -178,7 +187,9 @@ fn compute_geometry_as(total_sectors: u64, opts: &MkfsOptions, fat_type: FatType
                 }
             }
             s *= 2;
-            if s > 128 { break 128; }
+            if s > 128 {
+                break 128;
+            }
         }
     };
 
@@ -193,7 +204,8 @@ fn compute_geometry_as(total_sectors: u64, opts: &MkfsOptions, fat_type: FatType
             .saturating_sub(root_dir_sectors);
         let cl = (data_secs / spc as u64) as u32;
         let entries_needed = cl.saturating_add(2);
-        let new_fat = ((entries_needed as u64 * entry_bits(fat_type) as u64 + SECTOR as u64 * 8 - 1)
+        let new_fat = ((entries_needed as u64 * entry_bits(fat_type) as u64 + SECTOR as u64 * 8
+            - 1)
             / (SECTOR as u64 * 8)) as u32;
         if new_fat == fat_secs || new_fat == 0 {
             fat_secs = new_fat.max(1);
@@ -350,7 +362,9 @@ fn put_fat12(fat: &mut [u8], idx: u32, val: u32) {
     let bit = idx * 12;
     let byte = (bit / 8) as usize;
     let off = (bit % 8) as u32;
-    let v = ((fat[byte] as u32) | ((fat.get(byte + 1).copied().unwrap_or(0) as u32) << 8)) & !(0xfff << off) | (val << off);
+    let v = ((fat[byte] as u32) | ((fat.get(byte + 1).copied().unwrap_or(0) as u32) << 8))
+        & !(0xfff << off)
+        | (val << off);
     fat[byte] = (v & 0xff) as u8;
     if byte + 1 < fat.len() {
         fat[byte + 1] = ((v >> 8) & 0xff) as u8;
@@ -432,7 +446,9 @@ pub fn parse_size(s: &str) -> ComponentResult<u64> {
     } else {
         (s, 1u64)
     };
-    let n: u64 = num.parse().map_err(|_| ComponentError::Usage(format!("bad size: {s}")))?;
+    let n: u64 = num
+        .parse()
+        .map_err(|_| ComponentError::Usage(format!("bad size: {s}")))?;
     Ok(n * mult / SECTOR as u64)
 }
 

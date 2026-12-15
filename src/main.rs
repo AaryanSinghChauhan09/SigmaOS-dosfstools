@@ -1,6 +1,8 @@
 //! mkfs-fat — FAT filesystem image creator CLI.
 
-use sigmaos_dosfstools::{compute_geometry, create, file_sectors, parse_size, FatType, MkfsOptions};
+use sigmaos_dosfstools::{
+    compute_geometry, create, file_sectors, parse_size, FatType, MkfsOptions,
+};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,22 +28,34 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "-h" | "--help" => { print!("{USAGE}"); return ExitCode::SUCCESS; }
-            "-V" | "--version" => { println!("mkfs-fat 0.1.0 (SigmaOS)"); return ExitCode::SUCCESS; }
-            "-v" => verbose = true,
-            "-F" => {
-                match args.next().as_deref() {
-                    Some("12") => opts.fat_type = Some(FatType::Fat12),
-                    Some("16") => opts.fat_type = Some(FatType::Fat16),
-                    Some("32") => opts.fat_type = Some(FatType::Fat32),
-                    _ => { eprintln!("mkfs.fat: bad -F type"); return ExitCode::from(1); }
-                }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
             }
+            "-V" | "--version" => {
+                println!("mkfs-fat 0.1.0 (SigmaOS)");
+                return ExitCode::SUCCESS;
+            }
+            "-v" => verbose = true,
+            "-F" => match args.next().as_deref() {
+                Some("12") => opts.fat_type = Some(FatType::Fat12),
+                Some("16") => opts.fat_type = Some(FatType::Fat16),
+                Some("32") => opts.fat_type = Some(FatType::Fat32),
+                _ => {
+                    eprintln!("mkfs.fat: bad -F type");
+                    return ExitCode::from(1);
+                }
+            },
             "-n" => opts.label = args.next().unwrap_or_default(),
-            "-S" => opts.sectors_per_cluster = args.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+            "-S" => {
+                opts.sectors_per_cluster = args.next().and_then(|s| s.parse().ok()).unwrap_or(0)
+            }
             "-f" => opts.nfats = args.next().and_then(|s| s.parse().ok()).unwrap_or(2),
             "-r" => opts.root_entries = args.next().and_then(|s| s.parse().ok()).unwrap_or(512),
-            _ if a.starts_with('-') => { eprintln!("mkfs.fat: invalid option: {a}"); return ExitCode::from(1); }
+            _ if a.starts_with('-') => {
+                eprintln!("mkfs.fat: invalid option: {a}");
+                return ExitCode::from(1);
+            }
             _ => pos.push(a),
         }
     }
@@ -56,13 +70,19 @@ fn main() -> ExitCode {
             Ok(s) if s > 0 => s,
             _ => match pos[1].parse::<u64>() {
                 Ok(s) => s,
-                Err(_) => { eprintln!("mkfs.fat: bad sector count"); return ExitCode::from(1); }
+                Err(_) => {
+                    eprintln!("mkfs.fat: bad sector count");
+                    return ExitCode::from(1);
+                }
             },
         }
     } else if device.exists() {
         match file_sectors(&device) {
             Ok(s) if s > 0 => s,
-            _ => { eprintln!("mkfs.fat: cannot determine size"); return ExitCode::from(1); }
+            _ => {
+                eprintln!("mkfs.fat: cannot determine size");
+                return ExitCode::from(1);
+            }
         }
     } else {
         eprintln!("mkfs.fat: {}: No such file or directory", device.display());
