@@ -19,3 +19,7 @@ cargo fmt --check
 - NO DEMO & NO STUB — real working code only.
 - Fidelity target: byte-level BPB/FAT layout compatible with images
   accepted by `fsck.fat` (dosfstools).
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-dosfstools-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
