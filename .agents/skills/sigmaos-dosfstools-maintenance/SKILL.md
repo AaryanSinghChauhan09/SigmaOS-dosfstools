@@ -1,6 +1,6 @@
 ---
 name: sigmaos-dosfstools-maintenance
-description: Maintain SigmaOS-dosfstools (system): dosfstools(1)-compatible mkfs.fat filesystem creator
+description: "Maintain SigmaOS-dosfstools (system): dosfstools(1)-compatible mkfs.fat filesystem creator"
 ---
 
 # SigmaOS-dosfstools Maintenance & Parity Skill
