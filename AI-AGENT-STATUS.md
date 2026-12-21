@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-dosfstools
 - **Description:** dosfstools(1)-compatible mkfs.fat filesystem creator
-- **Implementation:** Rust crate — 2 source file(s), ~565 LOC
+- **Implementation:** Rust — 3 source file(s), ~653 LOC + 1 shell script(s), ~5 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 3
 - **Last commit:** docs(contributing): replace stub with fleet-standard guide (2026-12-21)
