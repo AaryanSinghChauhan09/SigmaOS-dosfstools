@@ -6,7 +6,7 @@ dosfstools(1)-compatible mkfs.fat filesystem creator
 
 SigmaOS-dosfstools is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** stable
 
-**Provides:** `component`
+**Provides:** `mkfs-fat`, `sigmaos-dosfstools`
 
 **Depends on:** (none)
 
