@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  component
+- Provides:  `mkfs-fat`, `sigmaos-dosfstools`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
