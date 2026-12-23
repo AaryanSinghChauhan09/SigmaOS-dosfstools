@@ -8,7 +8,7 @@ description = "dosfstools(1)-compatible mkfs.fat filesystem creator"
 upstream = []
 
 [contract]
-provides = ["mkfs-fat", "sigmaos-dosfstools"]
+provides = ["dosfstools", "mkfs-fat", "mkfs.fat", "sigmaos-dosfstools"]
 depends_on = []
 
 [maturity]
