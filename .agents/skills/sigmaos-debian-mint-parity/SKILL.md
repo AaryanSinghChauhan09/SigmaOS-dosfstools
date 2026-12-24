@@ -11,7 +11,7 @@ Apply this skill when aligning `SigmaOS-dosfstools` (`Storage, Filesystems & Sna
 
 - **Debian Benchmark:** Debian `btrfs-progs` / `e2fsprogs` / `cryptsetup` LUKS2 FHS & initramfs integration
 - **Linux Mint Benchmark:** Linux Mint `timeshift` Btrfs/rsync pre-upgrade snapshot policy and `mintstick` safe USB flashing
-- **Contract:** `provides`: `mkfs-fat`, `sigmaos-dosfstools` · `depends_on`: none
+- **Contract:** `provides`: `dosfstools`, `mkfs-fat`, `mkfs.fat`, `sigmaos-dosfstools` · `depends_on`: none
 
 ## 2. Packaging, FHS & Identity Rules
 
