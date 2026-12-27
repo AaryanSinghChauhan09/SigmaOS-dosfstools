@@ -157,7 +157,7 @@ fn compute_geometry_as(
     } else {
         opts.root_entries.max(16)
     };
-    let root_dir_sectors = (root_entries as u64 * 32 + SECTOR as u64 - 1) / SECTOR as u64;
+    let root_dir_sectors = (root_entries as u64 * 32).div_ceil(SECTOR as u64);
     let nfats = opts.nfats.max(1);
 
     // sectors per cluster: user override or auto (smallest pow2 keeping
@@ -169,7 +169,7 @@ fn compute_geometry_as(
         // grow until clusters fit fat_type max or cluster size reasonable
         loop {
             let avail =
-                total_sectors.saturating_sub(reserved as u64 + root_dir_sectors + nfats as u64 * 1);
+                total_sectors.saturating_sub(reserved as u64 + root_dir_sectors + nfats as u64);
             let clusters = avail / s as u64;
             if clusters <= max_clusters(fat_type) as u64 || s >= 128 {
                 break s;
@@ -204,9 +204,8 @@ fn compute_geometry_as(
             .saturating_sub(root_dir_sectors);
         let cl = (data_secs / spc as u64) as u32;
         let entries_needed = cl.saturating_add(2);
-        let new_fat = ((entries_needed as u64 * entry_bits(fat_type) as u64 + SECTOR as u64 * 8
-            - 1)
-            / (SECTOR as u64 * 8)) as u32;
+        let new_fat = (entries_needed as u64 * entry_bits(fat_type) as u64)
+            .div_ceil(SECTOR as u64 * 8) as u32;
         if new_fat == fat_secs || new_fat == 0 {
             fat_secs = new_fat.max(1);
             break;
@@ -234,7 +233,7 @@ fn compute_geometry_as(
     }
     let chosen = fat_type;
 
-    let data_start = reserved as u64 + nfats as u64 * fat_secs as u64 + root_dir_sectors as u64;
+    let data_start = reserved as u64 + nfats as u64 * fat_secs as u64 + root_dir_sectors;
     Ok(Geometry {
         fat_type: chosen,
         total_sectors,
@@ -300,8 +299,8 @@ pub fn boot_sector(g: &Geometry, opts: &MkfsOptions) -> [u8; 512] {
             put32(&mut b, 44, 2); // root cluster
             put16(&mut b, 48, 1); // fsinfo sector
             put16(&mut b, 50, 6); // backup boot sector
-            for off in 52..64 {
-                b[off] = 0;
+            for slot in b.iter_mut().take(64).skip(52) {
+                *slot = 0;
             }
         }
     }
@@ -361,7 +360,7 @@ fn write_fat<W: Write>(w: &mut W, g: &Geometry, media: u8) -> io::Result<()> {
 fn put_fat12(fat: &mut [u8], idx: u32, val: u32) {
     let bit = idx * 12;
     let byte = (bit / 8) as usize;
-    let off = (bit % 8) as u32;
+    let off = bit % 8;
     let v = ((fat[byte] as u32) | ((fat.get(byte + 1).copied().unwrap_or(0) as u32) << 8))
         & !(0xfff << off)
         | (val << off);
@@ -455,5 +454,5 @@ pub fn parse_size(s: &str) -> ComponentResult<u64> {
 /// Get file size in sectors (for existing image files).
 pub fn file_sectors(path: &Path) -> ComponentResult<u64> {
     let md = fs::metadata(path)?;
-    Ok((md.len() + SECTOR as u64 - 1) / SECTOR as u64)
+    Ok(md.len().div_ceil(SECTOR as u64))
 }

@@ -1,8 +1,6 @@
 //! mkfs-fat — FAT filesystem image creator CLI.
 
-use sigmaos_dosfstools::{
-    compute_geometry, create, file_sectors, parse_size, FatType, MkfsOptions,
-};
+use sigmaos_dosfstools::{create, file_sectors, parse_size, FatType, MkfsOptions};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
