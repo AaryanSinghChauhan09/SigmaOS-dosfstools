@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: dosfstools(1)-compatible mkfs.fat filesystem creator
- dosfstools(1)-compatible mkfs.fat filesystem creator
+ SigmaOS component: dosfstools(1)-compatible mkfs.fat filesystem creator
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
