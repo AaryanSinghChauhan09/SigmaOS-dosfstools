@@ -1,6 +1,7 @@
 ## SigmaOS-dosfstools
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-dosfstools — Development Plan
 - [dosfstools_Wiki](dosfstools_Wiki.md) — SigmaOS-dosfstools Component Wiki
 
 ## Fleet
