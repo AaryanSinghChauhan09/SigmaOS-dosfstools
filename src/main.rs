@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! mkfs-fat — FAT filesystem image creator CLI.
 
 use sigmaos_dosfstools::{create, file_sectors, parse_size, FatType, MkfsOptions};
